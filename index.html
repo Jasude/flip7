@@ -88,14 +88,17 @@ const isNum = c => NUMS.includes(c);
 // ---------- Rules ----------
 let S, past = [];
 let plain = false; // scores only: no odds or card counts. Kept apart from the game so Undo leaves it alone
-const freshHand = p => Object.assign(p, {nums: [], mods: [], sc: 0, acts: [], st: 'in', round: 0, dealt: false});
+const freshHand = p => Object.assign(p, {nums: [], mods: [], sc: 0, acts: [], st: 'in', round: 0, dealt: false, back: ''});
 // House rules are on unless one of these flags turns it off:
 // noDeal: skip the opening deal of one card each. oneCard: official turns, one card then pass.
 // sevenEnds: official Flip 7, which ends the round.
+// noLateFreeze, noLateFlip: that card can only go to someone still in the round.
 const RULES = {
   noDeal: ['One card each to start', 'Everyone is dealt one card before turns begin'],
   oneCard: ['Keep flipping', 'Your turn lasts until you bank or bust. Off: one card, then pass'],
-  sevenEnds: ['Play on after a Flip 7', 'They bank +15 and the others continue. Off: the round ends']
+  sevenEnds: ['Play on after a Flip 7', 'They bank +15 and the others continue. Off: the round ends'],
+  noLateFreeze: ['Freeze banked players', 'Freeze can go to someone who already banked. Their points stay the same'],
+  noLateFlip: ['Flip Three on banked players', 'They flip three more: add points, or bust and lose the round\'s points']
 };
 const rulesOf = o => Object.fromEntries(Object.keys(RULES).map(k => [k, !!o?.[k]]));
 const deals = o => !o.noDeal && !o.oneCard; // one-card turns already open with one card each
@@ -108,7 +111,14 @@ const flip = () => S.flips[S.flips.length - 1];
 const who = () => flip() ? flip().p : S.cur;
 // The choice the table must make now: a spare Second Chance at once, other actions after any Flip Three.
 const ask = () => S.asks[0] && (S.asks[0].card === 'Second Chance' || !flip()) ? S.asks[0] : null;
-const targets = a => active().filter(i => a.card !== 'Second Chance' || !S.players[i].sc);
+const banked = p => ['stay', 'frozen', 'flip7'].includes(p.st);
+const targets = a => S.players.map((p, i) => i).filter(i => {
+  const p = S.players[i];
+  if (a.card === 'Second Chance') return p.st === 'in' && !p.sc;
+  if (p.st === 'in') return true;
+  // A finished Flip 7 hand can't take three more cards.
+  return banked(p) && (a.card === 'Freeze' ? !S.noLateFreeze : !S.noLateFlip && p.st !== 'flip7');
+});
 
 function score(p) {
   if (p.st === 'bust') return 0;
@@ -134,22 +144,30 @@ function draw(c) {
   else S.asks.push({card: c, by: i});
   if (f) {
     f.left--;
+    // Someone who had already banked goes back to being banked once their three cards are done.
+    if (!f.left && p.st === 'in' && p.back) p.st = p.back;
     if (p.st === 'bust') { f.held.forEach(h => S.gone[h.card]++); S.flips.pop(); }
-    else if (!f.left || p.st !== 'in') { S.flips.pop(); S.asks.push(...f.held); }
+    else if (!f.left || p.st === 'flip7') { S.flips.pop(); S.asks.push(...f.held); }
   }
   settle();
 }
 function give(t) {
   const a = S.asks.shift(), p = S.players[t];
+  S.msg = '';
   if (a.card === 'Second Chance') p.sc = 1;
-  else { p.acts.push(a.card); if (a.card === 'Freeze') p.st = 'frozen'; else S.flips.push({p: t, left: 3, held: []}); }
+  else { p.acts.push(a.card); 
+    if (a.card !== 'Freeze') { p.back = p.st === 'in' ? '' : p.st; p.st = 'in'; S.flips.push({p: t, left: 3, held: []}); }
+    else if (p.st === 'in') p.st = 'frozen';
+    else S.msg = `${p.name} had already banked, so nothing changes`;
+  }
   settle();
 }
 function stay() { S.players[S.cur].st = 'stay'; S.msg = ''; settle(); }
 function settle() {
-  if (S.sevenEnds && S.players.some(p => p.st === 'flip7') || !active().length) return endRound();
+  if (S.sevenEnds && S.players.some(p => p.st === 'flip7')) return endRound();
   while (ask() && !targets(ask()).length) S.gone[S.asks.shift().card]++;
   if (ask()) { const t = targets(ask()); if (t.length === 1) return give(t[0]); return; }
+  if (!active().length) return endRound();
   if (!flip() && S.deal) {
     S.players[S.cur].dealt = true;
     const next = from(S.cur + 1, p => !p.dealt);
@@ -271,7 +289,7 @@ const label = c => c === 'x2' ? '×2' : c;
 const color = c => isNum(c) ? COLORS[c] : MODS.includes(c) ? '#a84300' : '#07606f';
 const STATUS = {in: 'in', stay: 'stayed', frozen: 'frozen', bust: 'bust', flip7: 'Flip 7!', new: 'just joined'};
 const blank = (names, rules) => ({phase: 'setup', names, ...rulesOf(rules)});
-const turnBtn = () => `<button data-do="rules" id="rules" class="mode"><b>House rules</b><span>${Object.keys(RULES).filter(k => !S[k]).length} of 3 on</span></button><button data-do="plain" id="plain" class="mode"><b>Show</b><span>${plain ? 'Scores only' : 'Scores, odds and card counts'}</span></button>`;
+const turnBtn = () => `<button data-do="rules" id="rules" class="mode"><b>House rules</b><span>${Object.keys(RULES).filter(k => !S[k]).length} of ${Object.keys(RULES).length} on</span></button><button data-do="plain" id="plain" class="mode"><b>Show</b><span>${plain ? 'Scores only' : 'Scores, odds and card counts'}</span></button>`;
 let sheet = '', going = 0, guest = {name: '', pts: ''};
 
 function save() { try { localStorage.setItem('flip7', JSON.stringify({S, plain, past: past.slice(-60)})); } catch {} }
@@ -339,14 +357,14 @@ function drawSheet() {
   let h = '';
   if (a) h = `<h2>${a.card}</h2><p>${esc(S.players[a.by].name)} picks who gets it.</p><div class="list">${targets(a).map(t => {
       const p = S.players[t];
-      return `<button data-do="give" data-v="${t}"><b>${esc(p.name)}</b><span>${a.card !== 'Freeze' && plain ? score(p) + ' in hand' : a.card === 'Flip Three' ? pct(bustIn(p, 3)) + ' to bust in three' : a.card === 'Freeze' ? 'banks ' + score(p) : pct(odds(p).dup) + ' duplicate risk'}</span></button>`;
+      return `<button data-do="give" data-v="${t}"><b>${esc(p.name)}</b><span>${p.st !== 'in' ? `banked ${score(p)}${a.card === 'Flip Three' && !plain ? `, ${pct(bustIn(p, 3))} to bust` : ''}` : a.card !== 'Freeze' && plain ? score(p) + ' in hand' : a.card === 'Flip Three' ? pct(bustIn(p, 3)) + ' to bust in three' : a.card === 'Freeze' ? 'banks ' + score(p) : pct(odds(p).dup) + ' duplicate risk'}</span></button>`;
     }).join('')}<button data-do="undo">Undo that card</button></div>`;
   else if (sheet === 'deck') h = `<h2>${sum(S.deck)} cards in deck</h2><p>${sum(S.gone)} in the discard pile. If you missed a card, tap − to discard it or + to put it back.</p><div class="list">${CARDS.map((c, i) => `<div class="cnt"><b>${label(c)}</b><span>${S.deck[c]} of ${FULL[c]}</span><button id="m${i}" data-do="less" data-v="${c}" aria-label="Discard one ${label(c)}" ${S.deck[c] && sum(S.deck) > 1 ? '' : 'disabled'}>−</button><button id="a${i}" data-do="more" data-v="${c}" aria-label="Return one ${label(c)}" ${S.gone[c] ? '' : 'disabled'}>+</button></div>`).join('')}<button data-do="shuffle" ${sum(S.gone) ? '' : 'disabled'}><b>Shuffle discards into deck</b></button><button class="go" data-do="close" style="justify-content:center">Done</button></div>`;
   else if (sheet === 'seats') h = `<h2>Players and seats</h2><p>Turns go down this list, then back to the top. Hands and scores move with the player. Tap × when someone leaves.</p><div class="list">${S.players.map((p, i) => `<div class="cnt seat"><b>${esc(p.name)}</b><span>${p.total} pts</span><button id="u${i}" data-do="up" data-v="${i}" aria-label="Move ${esc(p.name)} up" ${i ? '' : 'disabled'}>↑</button><button id="d${i}" data-do="down" data-v="${i}" aria-label="Move ${esc(p.name)} down" ${i < S.players.length - 1 ? '' : 'disabled'}>↓</button><button id="x${i}" data-do="ask-leave" data-v="${i}" aria-label="${esc(p.name)} is leaving" ${canLeave() ? '' : 'disabled'}>×</button></div>`).join('')}${flip() ? '<span class="hint">Finish the Flip Three before anyone leaves.</span>' : ''}${canJoin() ? `<label for="g-name"><b>Add a player</b></label><div class="row"><input id="g-name" data-guest="name" maxlength="16" autocomplete="off" placeholder="Name" value="${esc(guest.name)}"><input id="g-pts" data-guest="pts" inputmode="numeric" maxlength="3" autocomplete="off" aria-label="Starting points" placeholder="0 pts" value="${esc(guest.pts)}" style="flex:0 0 84px"><button data-do="join" id="join">Add</button></div><span class="hint">They sit last in the list. Use the arrows to move them.</span>` : `<span class="hint">${S.players.length < 18 ? 'New players can join between rounds.' : 'The table is full at 18 players.'}</span>`}<button class="go" data-do="close" style="justify-content:center">Done</button></div>`;
   else if (sheet === 'leave') {
     const p = S.players[going], held = p.nums.length + p.mods.length + p.acts.length + p.sc;
     h = `<h2>${esc(p.name)} is leaving?</h2><p>Their ${p.total} points come off the scoreboard.${held ? ' Put the cards in front of them in the discard pile.' : ''} Undo brings them back.</p><div class="list"><button class="go" data-do="leave" id="leave" style="justify-content:center">Remove ${esc(p.name)}</button><button data-do="seats" style="justify-content:center"><b>Keep playing</b></button></div>`;
-  } else if (sheet === 'rules') h = `<h2>House rules</h2><p>Turn all three off to play by the official rules.</p><div class="list">${Object.entries(RULES).map(([k, [t, d]]) => {
+  } else if (sheet === 'rules') h = `<h2>House rules</h2><p>Turn them all off to play by the official rules.</p><div class="list">${Object.entries(RULES).map(([k, [t, d]]) => {
       const moot = k === 'noDeal' && S.oneCard, on = !S[k] && !moot;
       return `<button class="rule" role="switch" aria-checked="${on}" id="r-${k}" data-do="rule" data-v="${k}" ${moot ? 'disabled' : ''}><b>${t}<small>${moot ? 'Already part of one-card turns' : d}</small></b><i>${on ? 'On' : 'Off'}</i></button>`;
     }).join('')}<button class="go" data-do="close" style="justify-content:center">Done</button></div>`;

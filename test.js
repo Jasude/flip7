@@ -10,7 +10,7 @@ const assert = require('assert');
   const r = await page.evaluate(() => {
     const out = {games: 0, refills: 0, sevens: 0};
     const ok = (x, m) => { if (!x) throw Error(m); };
-    const fix = (hand, o = {}) => { S = newGame(['A', 'B', 'C'], {oneCard: true, sevenEnds: true}); for (const c of hand) { S.players[0].nums.push(c); S.deck[c]--; } Object.assign(S.players[0], o); };
+    const fix = (hand, o = {}) => { S = newGame(['A', 'B', 'C'], {oneCard: true, sevenEnds: true, noLateFreeze: true, noLateFlip: true}); for (const c of hand) { S.players[0].nums.push(c); S.deck[c]--; } Object.assign(S.players[0], o); };
     ok(sum(FULL) === 94, 'deck size');
     fix(['12', '5']); ok(Math.abs(odds(S.players[0]).bust - 15 / 92) < 1e-9, 'bust odds');
     ok(Math.abs(bustIn(S.players[0], 1) - 15 / 92) < 1e-9, 'bustIn 1');
@@ -67,9 +67,24 @@ const assert = require('assert');
     S = newGame(['A', 'B', 'C']); draw('5'); draw('6'); draw('7'); stay(); leave(1); ok(who3() === 'C', 'on turn leaves'); leave(0); ok(who3() === 'C' && !canLeave(), 'last one stays'); leave(0); ok(S.players.length === 1, 'never empty');
     S = newGame(['A', 'B', 'C']); draw('5'); draw('6'); draw('7'); stay(); stay(); stay(); leave(0); ok(S.gone['5'] === 1, 'cards discarded'); nextRound(); ok(who3() === 'B', 'next starter after leave'); 
     S = newGame(['A', 'B']); draw('Flip Three'); give(1); ok(!canLeave(), 'not in flip three');
+    // Freeze and Flip Three on players who already banked
+    const late = (o = {}) => { S = newGame(['A', 'B', 'C'], {noDeal: true, ...o}); draw('5'); stay(); draw('6'); };
+    late(); draw('Freeze'); ok(targets(ask()).join() === '0,1,2', 'late freeze offered'); give(0);
+    ok(S.players[0].st === 'stay' && score(S.players[0]) === 5 && S.cur === 1 && S.players[1].st === 'in', 'late freeze changes nothing');
+    late({noLateFreeze: true}); draw('Freeze'); ok(targets(ask()).join() === '1,2', 'late freeze off');
+    late({noLateFlip: true}); draw('Flip Three'); ok(targets(ask()).join() === '1,2', 'late flip off');
+    late(); draw('Flip Three'); give(0); ok(who() === 0, 'banked player flips'); draw('1'); draw('Freeze'); draw('2');
+    ok(S.players[0].st === 'stay' && score(S.players[0]) === 8 && ask().by === 0, 'banked again, then hands out Freeze'); give(1); ok(S.cur === 2, 'play goes on');
+    late(); draw('Flip Three'); give(0); draw('5'); ok(S.players[0].st === 'bust' && !flip() && S.cur === 1, 'late flip bust');
+    late(); draw('Freeze'); give(1); draw('7'); draw('Flip Three'); give(1); draw('1'); draw('2'); draw('3'); ok(S.players[1].st === 'frozen' && S.cur === 2, 'frozen stays frozen');
+    stay(); ok(S.phase === 'over' && S.players.map(p => p.total).join() === '5,12,7', 'late totals');
+    // The last player in can still hand out cards held from their own Flip Three
+    late(); stay(); draw('Flip Three'); give(2); draw('Flip Three'); draw('Freeze'); draw('4'); give(0); draw('1'); draw('2'); draw('3'); give(2);
+    ok(S.phase === 'over' && S.players[0].total === 11, 'held cards finish the round');
+    S = newGame(['A', 'B'], {noDeal: true}); for (const c of ['1', '2', '3', '4', '5', '6', '7']) draw(c); draw('Flip Three'); ok(!ask() && who() === 1, 'not on a Flip 7');
     const count = () => sum(S.deck) + sum(S.gone) + S.asks.length + S.flips.reduce((a, f) => a + f.held.length, 0) + S.players.reduce((a, p) => a + p.nums.length + p.mods.length + p.acts.length + p.sc, 0);
     for (let g = 0; g < 300; g++) {
-      S = newGame(['A', 'B', 'C', 'D'].slice(0, 1 + g % 4), {oneCard: g % 8 > 3, sevenEnds: g % 16 > 7, noDeal: g % 32 > 15});
+      S = newGame(['A', 'B', 'C', 'D'].slice(0, 1 + g % 4), {oneCard: g % 8 > 3, sevenEnds: g % 16 > 7, noDeal: g % 32 > 15, noLateFreeze: g % 3 === 0, noLateFlip: g % 5 < 2});
       for (let k = 0; k < 5000; k++) {
         ok(count() === 94, 'card lost');
         if (S.players.length > 2 && canLeave() && Math.random() < .002) { leave(Math.random() * S.players.length | 0); continue; }
@@ -88,7 +103,7 @@ const assert = require('assert');
   // Through the interface
   await page.fill('#n0', 'Ana <b>'); await page.fill('#n1', 'Ben'); 
   const rule = async k => { await page.tap('#rules'); await page.tap('#r-' + k); if (process.argv[2]) await page.screenshot({path: process.argv[2] + '/rules.png'}); await page.tap('[data-do=close]'); };
-  assert((await page.innerText('#rules')).includes('3 of 3')); await rule('sevenEnds'); await rule('sevenEnds'); await rule('oneCard'); await page.tap('#start');
+  assert((await page.innerText('#rules')).includes('5 of 5')); await rule('sevenEnds'); await rule('sevenEnds'); await rule('oneCard'); await page.tap('#start');
   const card = c => page.tap(`.pad [data-v="${c}"]`);
   for (const c of ['12', '9', '8', '7', '+4', '11']) await card(c);
   await card('Flip Three'); await page.tap('dialog [data-v="1"]');
