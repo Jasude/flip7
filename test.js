@@ -10,7 +10,7 @@ const assert = require('assert');
   const r = await page.evaluate(() => {
     const out = {games: 0, refills: 0, sevens: 0};
     const ok = (x, m) => { if (!x) throw Error(m); };
-    const fix = (hand, o = {}) => { S = newGame(['A', 'B', 'C'], {oneCard: true, sevenEnds: true, noLateFreeze: true, noLateFlip: true}); for (const c of hand) { S.players[0].nums.push(c); S.deck[c]--; } Object.assign(S.players[0], o); };
+    const fix = (hand, o = {}) => { S = newGame(['A', 'B', 'C'], {oneCard: true, sevenEnds: true, softFreeze: true, noLateFreeze: true, noLateFlip: true}); for (const c of hand) { S.players[0].nums.push(c); S.deck[c]--; } Object.assign(S.players[0], o); };
     ok(sum(FULL) === 94, 'deck size');
     fix(['12', '5']); ok(Math.abs(odds(S.players[0]).bust - 15 / 92) < 1e-9, 'bust odds');
     ok(Math.abs(bustIn(S.players[0], 1) - 15 / 92) < 1e-9, 'bustIn 1');
@@ -70,7 +70,16 @@ const assert = require('assert');
     // Freeze and Flip Three on players who already banked
     const late = (o = {}) => { S = newGame(['A', 'B', 'C'], {noDeal: true, ...o}); draw('5'); stay(); draw('6'); };
     late(); draw('Freeze'); ok(targets(ask()).join() === '0,1,2', 'late freeze offered'); give(0);
-    ok(S.players[0].st === 'stay' && score(S.players[0]) === 5 && S.cur === 1 && S.players[1].st === 'in', 'late freeze changes nothing');
+    ok(S.players[0].st === 'iced' && score(S.players[0]) === 0 && S.cur === 1, 'late freeze wipes banked points');
+    draw('Freeze'); ok(targets(ask()).join() === '1,2', 'not frozen twice'); give(1); ok(score(S.players[1]) === 6 && S.cur === 2, 'freezing yourself banks');
+    draw('9'); draw('Flip Three'); ok(targets(ask()).join() === '1,2', 'no flip three on the frozen out');
+    late({softFreeze: true}); draw('Freeze'); give(0); ok(S.players[0].st === 'stay' && score(S.players[0]) === 5, 'official late freeze changes nothing');
+    late({softFreeze: true}); draw('Freeze'); give(2); ok(S.players[2].st === 'frozen', 'official freeze banks');
+    late(); draw('Freeze'); S.players[2].sc = 1; S.deck['Second Chance']--; give(2);
+    ok(S.players[2].st === 'in' && !S.players[2].sc && S.gone.Freeze === 1 && S.gone['Second Chance'] === 1, 'second chance cancels');
+    late(); draw('Freeze'); S.players[0].sc = 1; S.deck['Second Chance']--; give(0); ok(S.players[0].st === 'stay' && score(S.players[0]) === 5, 'cancels for a banked player');
+    late(); draw('Second Chance'); draw('Freeze'); give(1); ok(S.players[1].st === 'frozen' && S.players[1].sc === 1 && score(S.players[1]) === 6, 'own freeze still banks');
+    fix(['1', '2', '3', '4', '5', '6']); S.oneCard = S.sevenEnds = S.softFreeze = S.noLateFreeze = false; draw('7'); draw('Freeze'); ok(!targets(ask()).includes(0), 'flip 7 exempt');
     late({noLateFreeze: true}); draw('Freeze'); ok(targets(ask()).join() === '1,2', 'late freeze off');
     late({noLateFlip: true}); draw('Flip Three'); ok(targets(ask()).join() === '1,2', 'late flip off');
     late(); draw('Flip Three'); give(0); ok(who() === 0, 'banked player flips'); draw('1'); draw('Freeze'); draw('2');
@@ -84,7 +93,7 @@ const assert = require('assert');
     S = newGame(['A', 'B'], {noDeal: true}); for (const c of ['1', '2', '3', '4', '5', '6', '7']) draw(c); draw('Flip Three'); ok(!ask() && who() === 1, 'not on a Flip 7');
     const count = () => sum(S.deck) + sum(S.gone) + S.asks.length + S.flips.reduce((a, f) => a + f.held.length, 0) + S.players.reduce((a, p) => a + p.nums.length + p.mods.length + p.acts.length + p.sc, 0);
     for (let g = 0; g < 300; g++) {
-      S = newGame(['A', 'B', 'C', 'D'].slice(0, 1 + g % 4), {oneCard: g % 8 > 3, sevenEnds: g % 16 > 7, noDeal: g % 32 > 15, noLateFreeze: g % 3 === 0, noLateFlip: g % 5 < 2});
+      S = newGame(['A', 'B', 'C', 'D'].slice(0, 1 + g % 4), {oneCard: g % 8 > 3, sevenEnds: g % 16 > 7, noDeal: g % 32 > 15, noLateFreeze: g % 3 === 0, noLateFlip: g % 5 < 2, softFreeze: g % 7 < 3});
       for (let k = 0; k < 5000; k++) {
         ok(count() === 94, 'card lost');
         if (S.players.length > 2 && canLeave() && Math.random() < .002) { leave(Math.random() * S.players.length | 0); continue; }
@@ -103,7 +112,7 @@ const assert = require('assert');
   // Through the interface
   await page.fill('#n0', 'Ana <b>'); await page.fill('#n1', 'Ben'); 
   const rule = async k => { await page.tap('#rules'); await page.tap('#r-' + k); if (process.argv[2]) await page.screenshot({path: process.argv[2] + '/rules.png'}); await page.tap('[data-do=close]'); };
-  assert((await page.innerText('#rules')).includes('5 of 5')); await rule('sevenEnds'); await rule('sevenEnds'); await rule('oneCard'); await page.tap('#start');
+  assert((await page.innerText('#rules')).includes('6 of 6')); await rule('sevenEnds'); await rule('sevenEnds'); await rule('oneCard'); await page.tap('#start');
   const card = c => page.tap(`.pad [data-v="${c}"]`);
   for (const c of ['12', '9', '8', '7', '+4', '11']) await card(c);
   await card('Flip Three'); await page.tap('dialog [data-v="1"]');
